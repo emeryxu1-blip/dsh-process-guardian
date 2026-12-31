@@ -14,7 +14,7 @@ kill <dsh-host-pid>
 
 Because the Bash tool is a child of that DSH process, the signal stopped the host, interrupted every hosted task, and prevented the tool result from being recorded normally.
 
-The command and its UI description were model-authored Bash arguments. DSH's Bash source explicitly places deployment policy at `tools/pre-execute`, while DSH's current tool runtime provides a monotonic `tools.guard()` stage whose denials cannot be force-allowed by a later listener. This plugin installs that guard and adds a matching system-prompt invariant.
+The command and its UI description were model-authored Bash arguments. DSH's Bash source explicitly places deployment policy at `tools/pre-execute`, while DSH's current tool runtime provides a monotonic `tools.guard()` stage whose denials cannot be force-allowed by a later listener. This plugin installs that guard and adds a matching instruction when the prompt service supports it.
 
 Relevant upstream contracts:
 
@@ -44,24 +44,26 @@ Denied calls return an actionable model-visible error: inspect concurrent root t
 
 ## Install
 
-Version 0.2.0 is tested against the official Desktop 0.2.2-rc.3 runtime, Cordis 4.1, and Schemastery 3.19. For DSH 0.1.x, retain plugin v0.1.1.
+Version **0.2.1** removes the DSH 0.3 ceiling that caused newer hosts to skip an installed copy of 0.2.0. Install the new version once in each profile you use. DSH 0.1.x users should retain plugin v0.1.1.
+
+The manifest accepts DSH 0.2.2-rc.3 and later. Synthetic tests exercised the guard on 0.2.2-rc.3 and 0.4.0-rc.2. Future hosts still need the monotonic `tools.guard()` API. If registration fails, the plugin cannot provide protection. Check its status in **Plugins** after a host upgrade.
 
 ### Desktop
 
 Launch [the official Desktop app](https://www.deepseek.com/harness/) once to initialize its managed profile, then fully quit it (closing the window only hides it). Use Desktop's bundled command to install the plugin; on macOS:
 
 ```bash
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add github:emeryxu1-blip/dsh-process-guardian#v0.2.0
+"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add github:emeryxu1-blip/dsh-process-guardian#v0.2.1
 ```
 
-Reopen **DeepSeek Harness** from Applications. The plugin now starts with the app; no terminal launch is needed. The app's Plugins page manages the installed plugin. If you register Desktop's command through **Manage dsh Command…**, the equivalent command is `dsh plugin --profile desktop add github:emeryxu1-blip/dsh-process-guardian#v0.2.0` while Desktop is quit. An npm-installed DSH command cannot manage Desktop's profile.
+Reopen **DeepSeek Harness** from Applications. The plugin now starts with the app; no terminal launch is needed. The app's Plugins page manages the installed plugin. If you register Desktop's command through **Manage dsh Command…**, the equivalent command is `dsh plugin --profile desktop add github:emeryxu1-blip/dsh-process-guardian#v0.2.1` while Desktop is quit. An npm-installed DSH command cannot manage Desktop's profile.
 
 To inspect or remove the Desktop installation, use the same bundled command with `plugin --profile desktop list` or `plugin --profile desktop remove dsh-process-guardian`, then reopen Desktop.
 
 ### CLI Web
 
 ```bash
-dsh plugin --profile web add github:emeryxu1-blip/dsh-process-guardian#v0.2.0
+dsh plugin --profile web add github:emeryxu1-blip/dsh-process-guardian#v0.2.1
 dsh --profile web --dump-config
 ```
 
@@ -77,7 +79,7 @@ Restart Web once after installation so the guard is active before new tasks. Rem
 | `additionalProtectedPorts` | `[]` | Extra ports to protect in dynamic `lsof`/`xargs kill` selectors. |
 | `additionalProcessNames` | `[]` | Extra executable or selector names treated as protected. |
 
-The Host PID, Desktop parent PID, and active WebServer port are discovered automatically. Do not hard-code them in normal configuration.
+The Host PID and Desktop parent PID are discovered automatically. When a WebServer is present, the guard checks its current port before each protected command, including after a late bind or port change. The PID checks continue without a WebServer or prompt section. A protected tool with an unrecognized argument format is denied until it can be inspected.
 
 ## Scope and limits
 
@@ -92,7 +94,9 @@ pnpm install
 pnpm test
 ```
 
-The test suite includes the original direct-PID failure shape, process-group variants, name selectors, dynamic pipelines, embedded language APIs, signal-zero probes, unrelated development-server kills, terminal submissions, configuration validation, Cordis service availability and disposal, Desktop parent and dynamic-port protection, and the real 0.2.2-rc.3 native execution pipeline. An explicit pre-execute allow policy cannot override the guard; the denied Bash fixture body never runs.
+The test suite includes the original direct-PID failure shape, process-group variants, name selectors, dynamic pipelines, embedded language APIs, signal-zero probes, unrelated development-server kills, terminal submissions, configuration validation, Cordis service availability and disposal, Desktop parent and dynamic-port protection, and the real 0.2.2-rc.3 native execution pipeline. An explicit pre-execute allow policy cannot override the guard. The denied Bash fixture body never runs.
+
+The shared fixture in `test/pipeline.test.mjs` also runs with the Desktop 0.4.0-rc.2 libraries. It uses the public [tool execution pipeline](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.2/packages/core/tools/src/pipeline.ts) with synthetic process IDs and a mock listener. It stops at the dispatch decision without running a shell or opening a session.
 
 ## License
 

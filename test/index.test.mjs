@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import manifest from "../package.json" with { type: "json" };
 import { Context, Service } from "@deepseek-ai/cordis";
 import ToolRuntime from "@deepseek-ai/dsh-tools";
 import * as NativeToolExecutor from "@deepseek-ai/dsh-tool-executor-native";
@@ -12,6 +13,7 @@ import {
   createGuard,
   createProcessIdentity,
   createProtectionPolicy,
+  inject,
 } from "../index.js";
 
 const identity = createProcessIdentity({
@@ -32,6 +34,11 @@ const policy = createProtectionPolicy({}, identity);
 function blocked(command, selectedPolicy = policy) {
   return classifyCommand(command, selectedPolicy).blocked;
 }
+
+test("upgrades keep the bundle entry and do not cap DSH at a particular release line", () => {
+  assert.equal(manifest.engines.dsh, ">=0.2.2-rc.3");
+  assert.equal(manifest.dsh.bundle.patch, "./cordis.patch.yml");
+});
 
 test("blocks the reproduced direct self-kill inside a compound command", () => {
   const command = "echo before; date '+%H:%M:%S'; kill 29112 2>/dev/null || true; sleep 2; ps -p 29112 -o pid,args || true";
@@ -217,20 +224,57 @@ test("protects the Desktop Host and its Electron parent without guessing a port"
   assert.equal(blocked("kill 28751", policy), false);
 });
 
-test("captures the active WebServer port for Desktop dynamic-port selectors", () => {
+test("protects a late-bound and reassigned listener with one guard", () => {
   const guards = [];
+  const webServer = {};
   apply({
     tools: { guard(value) { guards.push(value); } },
-    systemPrompt: { section() {} },
-    inject(dependencies, callback) {
-      assert.deepEqual(dependencies, ["tools", "webServer"]);
-      callback({ webServer: { port: 49_321 }, tools: { guard(value) { guards.push(value); } } });
+    inject([service], callback) {
+      if (service === "webServer") callback({ webServer });
     },
+  }, { additionalProtectedPorts: [49_320] }, { identity });
+  const check = (port) => guards[0]({ name: "bash", arguments: { command: `lsof -ti :${port} | xargs kill` } });
+  assert.equal(guards.length, 1);
+  assert.equal(check(49_321), undefined);
+  webServer.port = 49_321;
+  assert.match(check(49_321), /Blocked by dsh-process-guardian/);
+  webServer.port = 49_322;
+  assert.equal(check(49_321), undefined);
+  assert.match(check(49_322), /Blocked by dsh-process-guardian/);
+  assert.match(check(49_320), /Blocked by dsh-process-guardian/);
+  assert.match(check(3_080), /Blocked by dsh-process-guardian/);
+  Object.defineProperty(webServer, "port", { get() { throw Error("listener unavailable"); }, configurable: true });
+  assert.match(check(49_322), /Blocked by dsh-process-guardian/);
+  Object.defineProperty(webServer, "port", { value: 70_000 });
+  assert.equal(check(49_322), undefined);
+  assert.equal(guards.length, 1);
+});
+
+test("requires monotonic guard support and fails visibly if it disappears", () => {
+  assert.deepEqual(inject, ["tools"]);
+  assert.throws(() => apply({ tools: {} }, {}, { identity }), /tools\.guard.*required/);
+  assert.throws(() => apply({ tools: { guard() { throw Error("registration rejected"); } } }, {}, { identity }), /registration rejected/);
+});
+
+test("optional prompt and WebServer capabilities cannot disable process checks", () => {
+  let guard;
+  apply({
+    tools: { guard(value) { guard = value; } },
+    systemPrompt: {},
+    webServer: { get port() { throw Error("not bound"); } },
   }, {}, { identity });
-  const execution = (command) => ({ name: "bash", arguments: { command } });
-  assert.equal(guards.length, 2);
-  assert.match(guards[1](execution("lsof -ti :49321 | xargs kill")), /Blocked by dsh-process-guardian/);
-  assert.equal(guards[1](execution("lsof -ti :49322 | xargs kill")), undefined);
+  assert.match(guard({ name: "pwsh", arguments: { command: "Stop-Process -Id 29112" } }), /Blocked by/);
+  assert.equal(guard({ name: "bash", arguments: { command: "echo ok" } }), undefined);
+});
+
+test("declines uninspectable protected commands without affecting other tools", () => {
+  const guard = createGuard(policy);
+  for (const name of ["bash", "pwsh", "powershell", "terminal_send"]) {
+    assert.match(guard({ name, arguments: { script: "not a known argument" } }), /cannot inspect/);
+    assert.match(guard({ name, arguments: null }), /cannot inspect/);
+  }
+  assert.equal(guard({ name: "read_file" }), undefined);
+  assert.equal(createGuard(createProtectionPolicy({ protectTerminalSend: false }, identity))({ name: "terminal_send" }), undefined);
 });
 
 test("the optional WebServer guard follows real Cordis service availability", async () => {

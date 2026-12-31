@@ -4,7 +4,7 @@ import { userInfo } from "node:os";
 import z from "@deepseek-ai/schemastery";
 
 export const name = "dsh-process-guardian";
-export const inject = ["tools", "systemPrompt"];
+export const inject = ["tools"];
 
 const DEFAULTS = Object.freeze({
   protectProcessGroup: true,
@@ -1196,14 +1196,9 @@ export function classifyCommand(command, policy, depth = 0) {
   return ALLOW;
 }
 
-function commandFromExecution(execution, config) {
-  if (!isRecord(execution.arguments)) return undefined;
-  if (execution.name === "bash" || execution.name === "pwsh" || execution.name === "powershell") {
-    return typeof execution.arguments.command === "string" ? execution.arguments.command : undefined;
-  }
-  if (execution.name === "terminal_send" && config.protectTerminalSend) {
-    return typeof execution.arguments.text === "string" ? execution.arguments.text : undefined;
-  }
+function commandField(toolName, config) {
+  if (toolName === "bash" || toolName === "pwsh" || toolName === "powershell") return "command";
+  if (toolName === "terminal_send" && config.protectTerminalSend) return "text";
   return undefined;
 }
 
@@ -1214,34 +1209,62 @@ function denialMessage(verdict, policy) {
 }
 
 /** Create the monotonic DSH tool guard; exported for integration tests. */
-export function createGuard(policy) {
+export function createGuard(policy, readPort = () => undefined) {
+  let lastPort;
+  let activePolicy = policy;
   return (execution) => {
-    const command = commandFromExecution(execution, policy.config);
-    if (command === undefined) return undefined;
-    const verdict = classifyCommand(command, policy);
+    const field = commandField(execution?.name, policy.config);
+    if (!field) return undefined;
+    const command = execution.arguments?.[field];
+    if (typeof command !== "string") {
+      return `Blocked by ${name}: cannot inspect ${execution.name} without a string ${field}. Check the DSH tool schema before retrying.`;
+    }
+
+    // A listener can finish binding after the service is available. Refresh
+    // only the port-dependent part of the policy, without stacking guards.
+    let port = lastPort;
+    try {
+      port = readPort();
+    } catch {
+      // A transient listener error must not remove the last known protection.
+    }
+    if (port !== lastPort) {
+      lastPort = port;
+      activePolicy = Number.isSafeInteger(port) && port >= 1 && port <= 65_535 && !policy.protectedPorts.includes(port)
+        ? { ...policy, protectedPorts: [...policy.protectedPorts, port] }
+        : policy;
+    }
+    const verdict = classifyCommand(command, activePolicy);
     return verdict.blocked ? denialMessage(verdict, policy) : undefined;
   };
 }
 
-export function apply(ctx, rawConfig = {}, internals = {}) {
-  const identity = internals.identity ?? createProcessIdentity();
-  const policy = createProtectionPolicy(rawConfig, identity);
-  ctx.tools.guard(createGuard(policy));
-  // Desktop uses an OS-assigned listener port, which is absent from argv.
-  // Keep this optional so the base guard also works in non-Web profiles.
-  if (typeof ctx.inject === "function") ctx.inject(["tools", "webServer"], (webCtx) => {
-    const port = webCtx.webServer.port;
-    if (!Number.isSafeInteger(port) || port < 1 || port > 65_535 || policy.protectedPorts.includes(port)) return;
-    webCtx.tools.guard(createGuard(createProtectionPolicy({
-      ...rawConfig,
-      additionalProtectedPorts: [...policy.config.additionalProtectedPorts, port],
-    }, identity)));
-  });
+function addPrompt(ctx) {
+  if (typeof ctx.systemPrompt?.section !== "function") return;
   ctx.systemPrompt.section({
     name: "policy:dsh-process-guardian",
     order: 92,
     text: "Treat the DSH host process and its process group as control-plane state: never stop, suspend, signal, or kill them from a tool. If files change unexpectedly, first consider another active root task in the same workspace; inspect concurrent work or ask the user instead of attributing changes to stale-state restoration. The process guardian denies host-termination commands; never work around that denial through another tool or language.",
   });
+}
+
+export function apply(ctx, rawConfig = {}, internals = {}) {
+  if (typeof ctx?.tools?.guard !== "function") {
+    throw new Error(`${name}: DSH tools.guard() is required. Process protection could not be installed.`);
+  }
+  const policy = createProtectionPolicy(rawConfig, internals.identity);
+  let server;
+  ctx.tools.guard(createGuard(policy, () => server?.port));
+  if (typeof ctx.inject === "function") {
+    ctx.inject(["webServer"], (child) => {
+      server = child.webServer;
+      return () => { server = undefined; };
+    });
+    ctx.inject(["systemPrompt"], addPrompt);
+  } else {
+    server = ctx.webServer;
+    addPrompt(ctx);
+  }
 }
 
 export const Config = z.object({

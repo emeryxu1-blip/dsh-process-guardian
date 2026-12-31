@@ -28,24 +28,26 @@ Bash 工具本身是该 DSH 进程的子进程，因此这条命令会终止宿�
 
 ## 安装
 
-0.2.0 已使用官方 Desktop 0.2.2-rc.3、Cordis 4.1 和 Schemastery 3.19 验证。DSH 0.1.x 请继续使用插件 v0.1.1。
+**0.2.1** 取消了旧版清单中的 DSH 0.3 版本上限。新版 DSH 可能跳过已安装的 0.2.0，请在使用的每个 profile 中更新一次。DSH 0.1.x 用户请继续使用插件 v0.1.1。
+
+清单接受 DSH 0.2.2-rc.3 及以上版本。已使用 0.2.2-rc.3 和 0.4.0-rc.2 的工具执行管线做模拟测试。后续版本仍需提供不可被覆盖的 `tools.guard()` 接口。如果注册失败，插件无法提供保护。升级 DSH 后请在插件页面确认运行状态。
 
 ### 桌面版
 
 先启动一次[官方桌面版](https://www.deepseek.com/harness/)，让应用初始化其专用 profile，再完全退出（关闭窗口仅会隐藏应用）。然后通过桌面版自带命令安装；macOS 示例：
 
 ```bash
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add github:emeryxu1-blip/dsh-process-guardian#v0.2.0
+"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add github:emeryxu1-blip/dsh-process-guardian#v0.2.1
 ```
 
-从“应用程序”重新打开 **DeepSeek Harness**，插件会随应用启动，无需终端启动 DSH。之后可在应用的插件页面管理。若已通过 **Manage dsh Command…** 注册桌面版命令，也可在应用完全退出时执行 `dsh plugin --profile desktop add github:emeryxu1-blip/dsh-process-guardian#v0.2.0`。npm 安装的 DSH 命令不能管理桌面版 profile。
+从“应用程序”重新打开 **DeepSeek Harness**，插件会随应用启动，无需终端启动 DSH。之后可在应用的插件页面管理。若已通过 **Manage dsh Command…** 注册桌面版命令，也可在应用完全退出时执行 `dsh plugin --profile desktop add github:emeryxu1-blip/dsh-process-guardian#v0.2.1`。npm 安装的 DSH 命令不能管理桌面版 profile。
 
 检查或卸载时，使用同一自带命令执行 `plugin --profile desktop list` 或 `plugin --profile desktop remove dsh-process-guardian`，然后重新打开应用。
 
 ### CLI Web
 
 ```bash
-dsh plugin --profile web add github:emeryxu1-blip/dsh-process-guardian#v0.2.0
+dsh plugin --profile web add github:emeryxu1-blip/dsh-process-guardian#v0.2.1
 dsh --profile web --dump-config
 ```
 
@@ -61,7 +63,7 @@ dsh --profile web --dump-config
 | `additionalProtectedPorts` | `[]` | 在动态 `lsof`/`xargs kill` 中额外保护的端口。 |
 | `additionalProcessNames` | `[]` | 额外保护的进程名或选择器。 |
 
-一般无需手动填写 Host PID、桌面父进程 PID 或端口；插件会自动发现。
+插件会自动识别 Host PID 和桌面父进程 PID。每次检查受保护的命令时，它都会读取 WebServer 的当前端口，支持稍后完成监听或切换端口。即使没有 WebServer 或系统提示词扩展，PID 检查仍然生效。如果受保护工具的参数格式无法识别，插件会拒绝该调用。
 
 ## 边界
 
@@ -76,7 +78,9 @@ pnpm install
 pnpm test
 ```
 
-测试包括真实 Cordis 服务可用性和卸载、桌面父进程与动态端口，以及 0.2.2-rc.3 原生工具执行管线：显式允许执行的前置策略无法绕过保护，被拒绝的 Bash 测试工具不会执行。
+测试涵盖 Cordis 服务加载与卸载、桌面父进程、动态端口和 0.2.2-rc.3 原生工具执行管线。即使前置策略显式允许，被拒绝的 Bash 测试工具也不会执行。
+
+`test/pipeline.test.mjs` 也在桌面版 0.4.0-rc.2 的[工具执行管线](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.2/packages/core/tools/src/pipeline.ts)中通过测试。该测试使用虚构 PID 和模拟监听器，只检查是否允许派发，不调用真实 Shell 或打开会话。
 
 ## License
 
